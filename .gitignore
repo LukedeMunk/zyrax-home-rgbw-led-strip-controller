@@ -10,6 +10,9 @@
 *.iml
 *.pyc
 *.vscode
+!/software/ZyraX_Home_RGBW_ledstrip_controller/.vscode/
+/software/ZyraX_Home_RGBW_ledstrip_controller/.vscode/*
+!/software/ZyraX_Home_RGBW_ledstrip_controller/.vscode/tasks.json
 *.bin
 
 # Packages #

@@ -1,0 +1,31 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Arduino: Select LED strip board",
+            "type": "process",
+            "command": "powershell.exe",
+            "args": [
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; $profilePath = '../arduino/${input:chip}/arduino.json'; $settings = Get-Content -Raw -LiteralPath $profilePath | ConvertFrom-Json; $active = '.vscode/arduino.json'; if (Test-Path -LiteralPath $active) { $port = (Get-Content -Raw -LiteralPath $active | ConvertFrom-Json).port; if ($port) { $settings.port = $port } }; $settings | ConvertTo-Json | Set-Content -LiteralPath $active -Encoding Ascii; Write-Host $settings.board $settings.port $settings.output"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        }
+    ],
+    "inputs": [
+        {
+            "id": "chip",
+            "type": "pickString",
+            "description": "Select the LED strip controller",
+            "options": [
+                { "label": "ESP32-S3 (8 MB)", "value": "esp32s3" },
+                { "label": "ESP-WROOM-32 (4 MB)", "value": "esp32" }
+            ]
+        }
+    ]
+}

@@ -86,7 +86,7 @@ void Ledstrip::initialize() {
     if (_driver == _WS2801) {
         FastLED.addLeds<WS2801, LEDSTRIP_DATA_PIN, LEDSTRIP_CLOCK_PIN, RBG>(_tempLeds, _numberLeds);
     } else if (_driver == _WS2812B) {
-        FastLED.addLeds<WS2801, LEDSTRIP_DATA_PIN, RBG>(_tempLeds, _numberLeds);
+        FastLED.addLeds<WS2812B, LEDSTRIP_DATA_PIN, RBG>(_tempLeds, _numberLeds);
     } else if (_driver == _SK6812) {
         FastLED.addLeds<WS2812B, LEDSTRIP_DATA_PIN, RGB>(_ledsPointer, getRGBWsize(_numberLeds));
     }

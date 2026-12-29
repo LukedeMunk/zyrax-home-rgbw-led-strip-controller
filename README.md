@@ -64,7 +64,7 @@ The platform can integrate with other open-source components developed for the Z
 
 The bill of materials is presented below.
 
-- 1x [ESP32-S3](https://www.espressif.com/en/products/socs/esp32-s3)
+- 1x ESP32-S3 with 8 MB flash or ESP-WROOM-32 with 4 MB flash
 - 1x Supported addressable ledstrip
 - 1x xA yV adapter (x depends on the length of the LED strip, y depends on the LED driver)
 - Wires for power injection every 5 meters and sensors
@@ -81,11 +81,17 @@ The table below lists the compatible firmware versions for each version of the m
 
 ## 3. Getting Started
 
-These instructions provide an overview for compiling and uploading the firmware to the ESP32-S3.
+Both boards use the same sketch. Compile a separate application for each chip.
 
 ### 3.1 Wiring
 
-Use the schematic to connect the LED strip and optional wired sensor to the ESP32-S3.
+The schematic shows the ESP32-S3. Use the GPIO numbers below for the selected board.
+Only the WS2801 needs the clock connection. The contact inputs use internal pull-ups.
+
+| Module | Data (MOSI) | Clock (SCK) | Sensor 1 | Sensor 2 |
+| --- | ---: | ---: | ---: | ---: |
+| ESP32-S3 | 11 | 12 | 5 | 6 |
+| ESP-WROOM-32 | 23 | 18 | 25 | 26 |
 
 > Note: Keep in mind for long LED strips, to inject power at least every 5 meters. To improve power distribution and avoid damage.
 
@@ -98,12 +104,14 @@ transfer.
     - No connection? Try to install the [CP210x Windows Drivers](https://www.silabs.com/developer-tools/usb-to-uart-bridge-vcp-drivers?tab=downloads)
 2. Download and unpack the [ESP Flash Download Tool](https://www.espressif.com/en/products/socs/esp32/resources) from the Espressif site
 3. Launch the tool, options:
-    - ChipType: `ESP32-S3`
+    - ChipType: `ESP32-S3` or `ESP32` for the ESP-WROOM-32
     - WorkMode: `Factory`
     - LoadMode: `UART`
 4. Disable LockSettings
 5. Download Path Config:
-    - Path_To_Firmware @ `0x10000`
+    - Path_To_Firmware @ `0x10000` for the matching application in the first slot.
+      For a new board, use the Arduino upload in section 3.3 to install the bootloader
+      and partition table as well.
 6. SPI Flash Config:
     - SPI SPEED: `40MHz`
     - SPI MODE: `DIO`
@@ -119,21 +127,33 @@ transfer.
 3. Install the [Arduino extension](https://github.com/microsoft/vscode-arduino) (Navigate to `VS Code > Extensions`)
 4. Put the external libraries in the folder `.../Documents/Arduino/libraries`
 5. Open the `ZyraX_Home_RGBW_ledstrip_controller` folder in VS Code
-6. Make sure the following board config is used (others are default):
-    - Selected Board: `ESP32S3 Dev Module (esp32)`
-    - Flash Size: `8MB (64Mb)`
-    - Partition Scheme: `8M with spiffs (3MB APP/1.5MB SPIFFS)`
-7. Connect the board to the PC
-8. Compile and upload
+6. On Windows, run **Tasks: Run Task** from the command palette and select
+   **Arduino: Select LED strip board**. Choose the module in the dropdown.
+   The task replaces `.vscode/arduino.json` with the selected profile and preserves
+   the active serial port. Run this task again to switch boards.
+7. Check the board and serial port in the Arduino extension.
+8. Run **Arduino: Verify** to compile or **Arduino: Upload** to flash the connected board.
+
+| Profile | Board | Partition scheme | Build directory |
+| --- | --- | --- | --- |
+| [ESP32-S3](software/arduino/esp32s3/arduino.json) | ESP32S3 Dev Module | default_8MB | software/build/esp32s3 |
+| [ESP-WROOM-32](software/arduino/esp32/arduino.json) | ESP32 Dev Module | default | software/build/esp32 |
+
+For manual selection, copy the desired profile to the sketch's `.vscode/arduino.json`
+and set the serial port. Both profiles target Arduino-ESP32 2.0.14.
 
 ### 3.4 Internal storage and OTA
 
-Use the 8 MB layout above with both OTA slots. Provision the contents of the sketch's
+Both layouts have two OTA slots. Provision the contents of the sketch's
 `data/` directory as a SPIFFS image on first installation. Uploading the filesystem
 again replaces log files as well as web assets. A normal application OTA preserves
 SPIFFS and NVS. A mount failure leaves the filesystem untouched and disables file
 logging and the configuration page. Serial diagnostics and the network configuration
 POST route remain available.
+
+The current master controller validates ESP32-S3 images only. Use USB for the
+ESP-WROOM-32 until the master supports separate images for both targets.
+See [storage and OTA](documentation/software/storage_ota.md) for partition sizes.
 
 ## 4. Configure ledstrips in main controller
 
