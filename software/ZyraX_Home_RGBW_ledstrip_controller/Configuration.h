@@ -18,7 +18,7 @@
 #define DEFAULT_HOSTNAME                "zyrax-strip"
 
 #define HTTP_SERVER_PORT                80
-#define MASTER_SERVER_ADDRESS           "https://mastercontroller.home"
+#define MASTER_SERVER_ADDRESS           "https://zyraxcontroller.home"
 //#define MASTER_SERVER_ADDRESS           "http://192.168.2.103:5000"              //TODO_IN_PRODUCTION: Remove
 
 #define DEBOUNCE_TIME                   1000
@@ -29,8 +29,16 @@
 #define BRIGHTNESS_DELAY                5                                       //Delay between frames, in ms
 
 /* Local sensor pins */
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
 #define LOCAL_SENSOR1_PIN               5
 #define LOCAL_SENSOR2_PIN               6
+#elif defined(CONFIG_IDF_TARGET_ESP32)
+/* GPIO6 is connected to flash on the ESP-WROOM-32. */
+#define LOCAL_SENSOR1_PIN               25
+#define LOCAL_SENSOR2_PIN               26
+#else
+#error "Select ESP32 Dev Module or ESP32S3 Dev Module."
+#endif
 
 /* Others */
 #define MAX_NUMBER_LEDS                 250
