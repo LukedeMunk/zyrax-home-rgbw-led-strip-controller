@@ -13,48 +13,48 @@
 /******************************************************************************/
 #ifndef UPDATE_MANAGER_H
 #define UPDATE_MANAGER_H
+#include <atomic>                                                               //For sharing update state between tasks
+#include "WiFiClientSecure.h"                                                   //For HTTPS downloads and OTA status reports
 #include "Arduino.h"                                                            //For additional Arduino framework functionality, like String object
 #include "stdint.h"                                                             //For size defined int types
 #include "Preferences.h"                                                        //For non-volatile memory functionality
 #include "HTTPClient.h"                                                         //For sending OTA states to the master controller
 #include "Update.h"                                                             //For starting firmware updates on this chip
-#include "SPIFFS.h"                                                             //For checking SPIFFS version
-#include "WiFiClient.h"                                                         //For downloading the firmware files
-#include "SD_MMC.h"                                                             //For file interaction with Micro SD card
 
-#include "MemoryManager.h"                                                      //For managing files on the SD card
+#include "esp_ota_ops.h"                                                        //For locating the running and inactive OTA partitions
+#include "esp_app_format.h"                                                     //For checking the firmware header and chip ID
+#include <algorithm>                                                            //For limiting the number of bytes read per chunk
+#include <memory>                                                               //For automatic release of the OTA buffer
+#include <new>                                                                  //For allocating the OTA buffer without throwing
+
 #include "Logger.h"                                                             //For printing and saving logs
 #include "Configuration.h"                                                      //For configuration variables and global constants
 #include "Version.h"                                                            //For easy version conversion and comparison
-
-#define MAX_NUM_POWER_CYCLES            5
 
 class UpdateManager {
     public:
         UpdateManager();
         void initialize(uint8_t id);
-        void updateSystem(Version version);
+        void setLedstripId(uint8_t id);
+        bool updateSystem(Version version);
 
         /* Getters */
         uint8_t getState();
 
     private:
-        void _sendState();
+        bool _sendState();
+        bool _saveState(uint16_t state);
 
         static void _dispatchUpdateSystem(void* parameter);
         void _taskUpdateSystem();
-        bool _downloadOtaFile();
-        void _installOtaFile();
-
-        TaskHandle_t _taskHandlerUpdateSystem = NULL;
+        bool _downloadFirmware();
+        bool _streamFirmware(WiFiClient &stream, size_t size);
 
         Logger _l;
         Preferences _nvMemory;
-        MemoryManager _memoryManager;
-        uint8_t _state;
+        std::atomic<bool> _isUpdating{false};
+        std::atomic<uint8_t> _state{OTA_STATE_IDLE};
         Version _updateToVersion;
-        uint8_t _ledstripId;
-
-        uint8_t _powerCycles;
+        std::atomic<uint8_t> _ledstripId{DEFAULT_ID};
 };
 #endif

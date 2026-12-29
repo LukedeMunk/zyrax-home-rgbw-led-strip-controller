@@ -13,6 +13,7 @@
 /******************************************************************************/
 #ifndef DATETIME_H
 #define DATETIME_H
+#include <atomic>                                                               //For thread-safe access to the clock configuration flag
 #include "Arduino.h"                                                            //For additional Arduino framework features, like String object
 #include "stdint.h"                                                             //For size defined int types
 #include "time.h"                                                               //For POSIX time functionality
@@ -70,6 +71,6 @@ class DateTime {
         char _stringBuffer[32];
         int8_t _timeOffset;
 
-        bool _isConfigured;
+        std::atomic<bool> _isConfigured{false};
 };
 #endif

@@ -67,7 +67,6 @@ The bill of materials is presented below.
 - 1x [ESP32-S3](https://www.espressif.com/en/products/socs/esp32-s3)
 - 1x Supported addressable ledstrip
 - 1x xA yV adapter (x depends on the length of the LED strip, y depends on the LED driver)
-- 1x 8 GB Micro SD
 - Wires for power injection every 5 meters and sensors
 - (optional) [MC-38 Wired Door Window Sensor](https://nl.aliexpress.com/item/1005007384403212.html)
 - (optional) Other wired sensors
@@ -126,6 +125,15 @@ transfer.
     - Partition Scheme: `8M with spiffs (3MB APP/1.5MB SPIFFS)`
 7. Connect the board to the PC
 8. Compile and upload
+
+### 3.4 Internal storage and OTA
+
+Use the 8 MB layout above with both OTA slots. Provision the contents of the sketch's
+`data/` directory as a SPIFFS image on first installation. Uploading the filesystem
+again replaces log files as well as web assets. A normal application OTA preserves
+SPIFFS and NVS. A mount failure leaves the filesystem untouched and disables file
+logging and the configuration page. Serial diagnostics and the network configuration
+POST route remain available.
 
 ## 4. Configure ledstrips in main controller
 

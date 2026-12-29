@@ -16,7 +16,7 @@
 #include "Ledstrip.h"                                                           //For LED strip functionality
 #include "HTTPClient.h"                                                         //To make requests to master controller
 #include "CommandQueue.h"                                                       //For asynchronous execution of commands
-#include "MemoryManager.h"                                                      //For managing files on the SD card
+#include "MemoryManager.h"                                                      //For managing persistent settings
 #include "UpdateManager.h"                                                      //For updating the firmware
 #include "esp_mac.h"                                                            //For generating a unique network configuration AP name based on MAC
 #include "Ticker.h"                                                             //For asynchronous delays and intervals
@@ -80,7 +80,7 @@ void setup() {
     Serial.begin(115200);
     delay(100);
 
-    memoryManager.initialize();
+    bool hasStorage = memoryManager.initialize();
     commandQueue.initialize();
     
     nvMemory.begin(NV_MEM_CONFIG, true);
@@ -92,7 +92,6 @@ void setup() {
 
     loadNetworkConfiguration();
 
-    countNumberOfLogs();
     logResetReason();
     initializeWifi();
 
@@ -105,7 +104,7 @@ void setup() {
         updateManager.initialize(id);
     }
 
-    createCommandRoutes();
+    createCommandRoutes(hasStorage);
     server.begin();
 
     l.logi("Started");
@@ -165,9 +164,16 @@ void loop() {
   @brief    Routes for receiving data and commands by HTTP requests.
 */
 /******************************************************************************/
-void createCommandRoutes() {
+void createCommandRoutes(bool hasStorage) {
     server.on(CMD_SET_POWER, ASYNC_HTTP_POST, setPower);
     if (bootMode == BOOT_MODE_NETWORK_CONFIGURATION) {
+        server.on(CMD_CONFIGURE_NETWORK, ASYNC_HTTP_POST, configureNetwork);
+        if (!hasStorage) {
+            server.on("/", ASYNC_HTTP_GET, [](AsyncWebServerRequest *request) {
+                request->send(503, "text/plain", "SPIFFS unavailable");
+            });
+            return;
+        }
         server.on("/", ASYNC_HTTP_GET, [](AsyncWebServerRequest *request) {
             request->send(SPIFFS, "/templates/strip.html", String());
         });
@@ -176,8 +182,6 @@ void createCommandRoutes() {
         server.serveStatic("/strip.js", SPIFFS, "/js/strip.js");
         server.serveStatic("/language_pack_en.js", SPIFFS, "/templates/language_pack_en.js");
         server.serveStatic("/favicon.ico", SPIFFS, "/images/favicon.ico");
-
-        server.on(CMD_CONFIGURE_NETWORK, ASYNC_HTTP_POST, configureNetwork);
         return;
     }
 
@@ -202,7 +206,7 @@ void createCommandRoutes() {
         request->send(HTTP_CODE_OK, "text/javascript", strip.getPixels());
     });
     
-    server.on(CMD_GET_LOGS, ASYNC_HTTP_GET, downloadLogs);
+    server.on(CMD_GET_LOGS, ASYNC_HTTP_GET, Logger::downloadLogs);
     server.on(CMD_SET_CONFIGURATION, ASYNC_HTTP_POST, setConfiguration);
     server.on(CMD_DRAW_LEDS, ASYNC_HTTP_POST, drawPixels);
     server.on(CMD_SET_BRIGHTNESS, ASYNC_HTTP_POST, setBrightness);
@@ -218,25 +222,6 @@ void createCommandRoutes() {
 #pragma endregion
 
 #pragma region Endpoint functions
-/******************************************************************************/
-/*!
-  @brief    Handles HTTP request. Returns the log file.
-  @param    request             Pointer to the HTTP request
-*/
-/******************************************************************************/
-void downloadLogs(AsyncWebServerRequest *request) {
-    String path = memoryManager.joinPaths(LOGS_DIRECTORY, LOGS_FILE);
-
-    if (!SD_MMC.exists(path)) {
-        String resultString = generateResponseJson(request->url(), HTTP_CODE_NOT_FOUND, "File does not exist");
-        request->send(HTTP_CODE_NOT_FOUND, "text/javascript", resultString);
-        l.logw("File does not exist, path: " + path);
-        return;
-    }
-
-    request->send(SD_MMC, path, "application/json");
-}
-
 /******************************************************************************/
 /*!
   @brief    Handles HTTP request. Configures the controller configuration
@@ -283,6 +268,7 @@ void setConfiguration(AsyncWebServerRequest *request) {
         uint8_t webId = (uint8_t) atoi(request->getParam("id", true)->value().c_str());
         if (webId != id) {
             id = webId;
+            updateManager.setLedstripId(id);
             nvMemory.begin(NV_MEM_CONFIG);
             nvMemory.putUChar("id", id);
             nvMemory.end();
@@ -377,19 +363,6 @@ void setConfiguration(AsyncWebServerRequest *request) {
     if (needsRestart) {
         rebootDelay.once(1, rebootTicker);                                      //Reboot delay and return for HTTP to return response
     }
-}
-
-/******************************************************************************/
-/*!
-  @brief    Handles HTTP request. Deletes the logs.
-  @param    request             Pointer to the HTTP request
-*/
-/******************************************************************************/
-void deleteLogs(AsyncWebServerRequest *request) {
-    String resultString = generateResponseJson(request->url(), HTTP_CODE_OK);
-    request->send(HTTP_CODE_OK, "application/json", resultString);
-
-    l.markLogsAsRead();
 }
 
 /******************************************************************************/
@@ -743,11 +716,25 @@ void updateFirmware(AsyncWebServerRequest *request) {
         return;
     }
 
-    String resultString = generateResponseJson(request->url(), HTTP_CODE_OK);
-    request->send(HTTP_CODE_OK, "text/javascript", resultString);
-    
     String version = request->getParam("version", true)->value();
-    updateManager.updateSystem(version);
+    Version target;
+    if (version.length() > 12 || !target.setVersion(version)) {
+        request->send(HTTP_CODE_BAD_REQUEST);
+        return;
+    }
+    version.replace('_', '.');
+    if (!version.startsWith("v")) {
+        version = "v" + version;
+    }
+    if (version != target.getVersionDottedString()) {
+        request->send(HTTP_CODE_BAD_REQUEST);
+        return;
+    }
+    if (!updateManager.updateSystem(target)) {
+        request->send(HTTP_CODE_SERVICE_UNAVAILABLE);
+        return;
+    }
+    request->send(HTTP_CODE_OK, "text/javascript", generateResponseJson(request->url(), HTTP_CODE_OK));
 }
 
 /******************************************************************************/
@@ -864,13 +851,11 @@ String generateResponseJson(String endpoint, uint16_t responseCode, String messa
 /******************************************************************************/
 String generateStatesJSON() {
     String power = "\"power\":" + (String) strip.getPower();
-    String sdMounted = "\"sd_card_inserted\":" + (String) memoryManager.getSdMounted();
     String brightness = "\"brightness\" : " + (String) strip.getBrightness();
     String mode = "\"mode\":" + (String) strip.getMode();
     String sensorState = "\"sensor_state\":" + String(localDoorState);
 
     String jsonString = "{" + power;
-    jsonString += ", " + sdMounted;
     jsonString += ", " + brightness;
     jsonString += ", " + mode;
     jsonString += ", " + sensorState + "}";
@@ -1109,24 +1094,6 @@ bool waitForStripState(bool allowDoorWait) {
 /******************************************************************************/
 void rebootTicker() {
     ESP.restart();
-}
-
-/******************************************************************************/
-/*!
-  @brief    Counts the number of logs in the current log file. Needs to be
-            called on setup.
-*/
-/******************************************************************************/
-void countNumberOfLogs() {
-    _numberOfLogs = 0;
-    File logsFile = SPIFFS.open(memoryManager.joinPaths(LOGS_DIRECTORY, LOGS_FILE), FILE_READ);
-
-    while (logsFile.available()) {
-        logsFile.readStringUntil('\n');
-        _numberOfLogs++;
-    }
-
-    logsFile.close();
 }
 
 /******************************************************************************/

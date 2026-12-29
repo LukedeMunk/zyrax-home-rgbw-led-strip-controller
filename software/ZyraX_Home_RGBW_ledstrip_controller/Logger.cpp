@@ -12,10 +12,24 @@
 /******************************************************************************/
 #include "Logger.h"
 
+const char* const Logger::_paths[2] = {"/spiffs/log1.log", "/spiffs/log2.log"};
+Logger::LogFile Logger::_files[2];
+uint8_t Logger::_active = 0;
+QueueHandle_t Logger::_messages = nullptr;
+std::atomic<uint32_t> Logger::_recordCount{0};
+std::atomic<uint32_t> Logger::_dropped{0};
+std::atomic<bool> Logger::_isStreaming{false};
+std::atomic<bool> Logger::_isBusy{false};
+
+#define HTTP_CODE_SERVICE_UNAVAILABLE   503
+#define HTTP_CODE_OK                    200
+
 #pragma region Main class functionality
 /******************************************************************************/
 /*!
-  @brief    Constructor.
+  @brief    Configures the serial prefix and minimum log level.
+  @param    tag                 Prefix for serial output
+  @param    logLevel            Minimum level to print
 */
 /******************************************************************************/
 Logger::Logger(const char* tag, uint8_t logLevel) {
@@ -184,97 +198,432 @@ void Logger::logfe(String logString, bool saveToFile) {
 }
 #pragma endregion
 
-#pragma region Utilities
 /******************************************************************************/
 /*!
-  @brief    Generates a JSON line of the log
-  @param    type                Type of log (debug, info, etc.)
-  @param    log                 Log line
-  @returns  String              JSON string
+  @brief    Counts complete log lines and detects an incomplete last line.
+  @param    index               Log file index
+  @returns  bool                True if the file was read or does not exist
 */
 /******************************************************************************/
-String Logger::generateJsonLog(uint8_t type, const char* log) {
-    String date;
-    String time;
-    
-    if (currentDateTime.isConfigured()) {
-        date = currentDateTime.toDateString();
-        time = currentDateTime.toTimeString();
+bool Logger::_scanFile(uint8_t index) {
+    LogFile result;
+    FILE* file = fopen(_paths[index], "rb");
+
+    if (!file) {
+        if (errno != ENOENT) {
+            return false;
+        }
+
+        _files[index] = result;
+        return true;
     }
 
-    String jsonLog = "{\"type\":";
-    jsonLog += String(type) + ",";
-    jsonLog += "\"log\":";
-    jsonLog += "\"" + String(log) + "\",";
-    jsonLog += "\"date\":";
-    jsonLog += "\"" + date + "\",";
-    jsonLog += "\"time\":";
-    jsonLog += "\"" + time + "\"}\n";
+    LogHeader header;
+    if (fread(&header, 1, sizeof(header), file) != sizeof(header) ||
+        !header.generation || header.complement != ~header.generation) {
+        bool isTorn = !ferror(file);
+        fclose(file);
 
-    return jsonLog;
+        if (isTorn) {
+            _files[index] = result;
+        }
+
+        return isTorn;
+    }
+
+    result.generation = header.generation;
+    uint32_t position = sizeof(header);
+    uint8_t buffer[512];
+    size_t length;
+
+    while ((length = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        for (size_t i = 0; i < length; i++) {
+            position++;
+
+            if (buffer[i] == '\n') {
+                result.end = position;
+                result.count++;
+            }
+        }
+
+        if ((position - sizeof(header)) % 8192 == 0) {
+            vTaskDelay(1);
+        }
+
+        if (position > MAX_LOG_FILE_SIZE) {
+            fclose(file);
+            return false;
+        }
+    }
+
+    bool isValid = !ferror(file);
+    fclose(file);
+
+    if (isValid) {
+        result.isSealed = position != result.end;
+        _files[index] = result;
+    }
+
+    return isValid;
 }
 
 /******************************************************************************/
 /*!
-  @brief    Marks logs as read by moving logs into the logs history file.
+  @brief    Restores the active file and total log count from both files.
+  @returns  bool                True if both files were checked successfully
 */
 /******************************************************************************/
-void Logger::markLogsAsRead() {
-    /* Clear logs file */
-    SD_MMC.remove(_joinPaths(LOGS_DIRECTORY, LOGS_FILE));
-    File logsFile = SD_MMC.open(_joinPaths(LOGS_DIRECTORY, LOGS_FILE), FILE_WRITE);
-    logsFile.close();
+bool Logger::_recoverFiles() {
+    if (!_scanFile(0) || !_scanFile(1)) {
+        return false;
+    }
 
-    _numberOfLogs = 0;
-    
-    logi("Marked logs as read");
+    _active = _files[1].generation > _files[0].generation ? 1 : 0;
+    _recordCount = _files[0].count + _files[1].count;
+
+    return true;
 }
 
 /******************************************************************************/
 /*!
-  @brief    Saves the log to the log file.
-  @param    log                 Log line
-  @param    type                Type of log (debug, info, etc.)
-  @param    saveToFile          If true, log line gets saved as JSON
+  @brief    Opens the first log file or replaces the oldest file.
+  @returns  bool                True if the new file header was written
 */
 /******************************************************************************/
-void Logger::_log(const char* logString, uint8_t type, bool saveToFile) {
-    /* If log doesn't need to be saved, return */
-    if (!saveToFile) {
+bool Logger::_rotateFile() {
+    uint8_t next = _files[_active].generation ? 1 - _active : _active;
+    uint32_t generation = _files[_active].generation + 1;
+
+    if (!generation) {
+        return false;
+    }
+
+    FILE* file = fopen(_paths[next], "wb");
+    if (!file) {
+        return false;
+    }
+
+    LogHeader header = {generation, ~generation};
+    bool hasHeader = fwrite(&header, 1, sizeof(header), file) == sizeof(header);
+    if (fclose(file) != 0 || !hasHeader) {
+        return false;
+    }
+
+    _recordCount -= _files[next].count;
+    _files[next] = LogFile();
+    _files[next].generation = generation;
+    _active = next;
+
+    return true;
+}
+
+/******************************************************************************/
+/*!
+  @brief    Appends log lines and delays rotation during a download.
+  @param    data                Buffer containing complete JSON lines
+  @param    length              Number of bytes in the buffer
+  @param    count               Number of log lines
+  @returns  bool                False if the writer should retry this batch
+*/
+/******************************************************************************/
+bool Logger::_appendBatch(const char* data, size_t length, uint32_t count) {
+    static bool needsRecovery = false;
+
+    if (needsRecovery) {
+        if (_isStreaming || !_recoverFiles()) {
+            return false;
+        }
+
+        needsRecovery = false;
+    }
+
+    if (!_files[_active].generation || _files[_active].isSealed || _files[_active].end + length > MAX_LOG_FILE_SIZE) {
+        if (_isStreaming) {
+            return false;
+        }
+
+        if (!_rotateFile()) {
+            needsRecovery = true;
+            return false;
+        }
+    }
+
+    FILE* file = fopen(_paths[_active], "r+b");
+
+    if (!file) {
+        needsRecovery = true;
+        return false;
+    }
+
+    bool isWritten = fseek(file, 0, SEEK_END) == 0 &&
+                     ftell(file) == long(_files[_active].end) &&
+                     fwrite(data, 1, length, file) == length && fflush(file) == 0;
+
+    if (fclose(file) != 0 || !isWritten) {
+        needsRecovery = true;
+        _dropped += count;                                                  //Do not replay a possibly committed prefix
+        return true;
+    }
+
+    _files[_active].end += length;
+    _files[_active].count += count;
+    _recordCount += count;
+
+    return true;
+}
+
+/******************************************************************************/
+/*!
+  @brief    Converts a log message to a newline-terminated JSON string.
+  @param    message             Timestamped log message
+  @param    output              Buffer of at least LOG_LINE_SIZE bytes
+  @returns  size_t              Number of bytes written, or zero on failure
+*/
+/******************************************************************************/
+size_t Logger::_encodeLine(const LogMessage &message, char* output) {
+    char date[11] = {};
+    char clockTime[9] = {};
+    struct tm localTime;
+
+    if (message.timestamp && localtime_r(&message.timestamp, &localTime)) {
+        strftime(date, sizeof(date), "%d-%m-%Y", &localTime);
+        strftime(clockTime, sizeof(clockTime), "%H:%M:%S", &localTime);
+    }
+
+    JsonDocument json;
+    json["type"] = message.type;
+    json["log"] = message.text;
+    json["date"] = date;
+    json["time"] = clockTime;
+
+    if (json.overflowed()) {
+        return 0;
+    }
+
+    size_t length = serializeJson(json, output, LOG_LINE_SIZE);
+    if (length >= LOG_LINE_SIZE) {
+        return 0;
+    }
+
+    output[length] = '\n';
+    return length + 1;
+}
+
+/******************************************************************************/
+/*!
+  @brief    Restores the log files and starts the shared writer task.
+*/
+/******************************************************************************/
+void Logger::initialize() {
+    if (!_recoverFiles()) {
+        Serial.println("Cannot recover logs, using serial only");
         return;
     }
 
-    if (_numberOfLogs >= MAX_NUMBER_OF_LOGS) {
-        markLogsAsRead();
+    _messages = xQueueCreate(LOG_QUEUE_DEPTH, sizeof(LogMessage));
+
+    /* 
+     * Low priority worker keeps serialization and SPIFFS garbage
+     * collection off the LED task.
+     */
+    if (!_messages || xTaskCreate(_taskWriteLogs, "WriteLogs", 4096, nullptr, 1, nullptr) != pdPASS) {
+        if (_messages) {
+            vQueueDelete(_messages);
+            _messages = nullptr;
+        }
+
+        Serial.println("Cannot start log writer");
     }
-
-    String jsonLog = generateJsonLog(type, logString);
-
-    File file = SD_MMC.open(_joinPaths(LOGS_DIRECTORY, LOGS_FILE), FILE_APPEND);
-
-    if (!file.print(jsonLog)) {
-        Serial.printf("ERROR: Couldn't write to logs file\n");
-    } else {
-        _numberOfLogs++;
-    }
-
-    file.close();
 }
 
 /******************************************************************************/
 /*!
-  @brief    Joins multiple paths portions into one seperated by a '/'.
-  @param    path1               First portion of the path
-  @param    path2               Second portion of the path
-  @param    path3               Optional third portion of the path
-  @returns  String              Concatenated path
+  @brief    Returns the number of complete log lines in both files.
+  @returns  uint32_t            Number of stored log lines
 */
 /******************************************************************************/
-String Logger::_joinPaths(String path1, String path2, String path3) {
-    if (path3 == "") {
-        return path1 + "/" + path2;
-    } else {
-        return path1 + "/" + path2 + "/" + path3;
+uint32_t Logger::countNumberOfLogs() {
+    return _recordCount.load();
+}
+
+/******************************************************************************/
+/*!
+  @brief    Queues a log message without waiting for flash access.
+  @param    logString           String to log
+  @param    type                Log message type
+  @param    saveToFile          When true, queue the message for storage
+*/
+/******************************************************************************/
+void Logger::_log(const char* logString, uint8_t type, bool saveToFile) {
+    if (!_messages || !saveToFile) {
+        return;
+    }
+
+    LogMessage message = {};
+    message.type = type;
+    message.timestamp = currentDateTime.isConfigured() ? time(nullptr) : 0;
+
+    if (strlcpy(message.text, logString, sizeof(message.text)) >= sizeof(message.text) ||
+        xQueueSend(_messages, &message, 0) != pdTRUE) {
+        _dropped++;
     }
 }
-#pragma endregion
+
+/******************************************************************************/
+/*!
+  @brief    Groups queued log messages and writes them to SPIFFS.
+  @param    parameter           Unused FreeRTOS task argument
+*/
+/******************************************************************************/
+void Logger::_taskWriteLogs(void* parameter) {
+    (void) parameter;
+    static char batch[4 * LOG_LINE_SIZE];
+    static_assert(sizeof(batch) + sizeof(LogHeader) <= MAX_LOG_FILE_SIZE, "Log file too small");
+    LogMessage message;
+
+    for (;;) {
+        uint32_t count = 0;
+        size_t length = 0;
+        if (xQueueReceive(_messages, &message, pdMS_TO_TICKS(1000)) == pdTRUE) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+
+            for (uint8_t i = 0; i < 4; i++) {
+                size_t size = _encodeLine(message, batch + length);
+
+                if (size) {
+                    count++;
+                    length += size;
+                } else {
+                    _dropped++;
+                }
+
+                if (i == 3 || xQueueReceive(_messages, &message, 0) != pdTRUE) {
+                    break;
+                }
+            }
+        }
+
+        uint8_t retries = 0;
+
+        while (count) {
+            if (!_isBusy.exchange(true)) {
+                bool isDone = _appendBatch(batch, length, count);
+                _isBusy = false;
+
+                if (isDone) {
+                    break;
+                }
+            }
+
+            if (++retries >= 40) {
+                _dropped += count;
+                break;
+            }
+
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+
+        uint32_t errors = _dropped.exchange(0);
+
+        if (errors) {
+            Serial.printf("WARNING: %lu log records not confirmed on flash\n", (unsigned long) errors);
+        }
+    }
+}
+
+
+/******************************************************************************/
+/*!
+  @brief    Reads a section of a log file, skipping the file header.
+  @param    index               Log file index
+  @param    offset              Byte offset from the first log line
+  @param    output              Destination buffer
+  @param    length              Maximum number of bytes to read
+  @returns  size_t              Number of bytes read
+*/
+/******************************************************************************/
+size_t Logger::_readFile(uint8_t index, size_t offset, uint8_t* output, size_t length) {
+    FILE* file = fopen(_paths[index], "rb");
+    if (!file) {
+        return 0;
+    }
+
+    size_t bytes = 0;
+    if (fseek(file, sizeof(LogHeader) + offset, SEEK_SET) == 0) {
+        bytes = fread(output, 1, length, file);
+    }
+
+    fclose(file);
+
+    return bytes;
+}
+
+/******************************************************************************/
+/*!
+  @brief    Sends all stored log lines in chronological order.
+  @param    request             Pointer to the HTTP request
+*/
+/******************************************************************************/
+void Logger::downloadLogs(AsyncWebServerRequest* request) {
+    if (!_messages || _isBusy.exchange(true)) {
+        request->send(HTTP_CODE_SERVICE_UNAVAILABLE);
+        return;
+    }
+
+    if (_isStreaming) {
+        _isBusy = false;
+        request->send(HTTP_CODE_SERVICE_UNAVAILABLE);
+        return;
+    }
+
+    /*
+     * Fix the response length before allowing the writer to append more records
+     */
+    uint8_t oldest = 1 - _active;
+    size_t firstLength = _files[oldest].end - sizeof(LogHeader);
+    size_t totalLength = firstLength + _files[_active].end - sizeof(LogHeader);
+    uint32_t count = countNumberOfLogs();
+    _isStreaming = totalLength > 0;
+    _isBusy = false;
+
+    if (!totalLength) {
+        request->send(HTTP_CODE_OK, "application/json", "");
+        return;
+    }
+
+    /* 
+     * Rotation must also resume when a client disconnects before the last byte
+     */
+    request->onDisconnect([]() {
+        _isStreaming = false;
+    });
+
+    AsyncWebServerResponse* response = request->beginResponse("application/json", totalLength,
+        [request, oldest, firstLength, totalLength](uint8_t* buffer, size_t capacity, size_t offset) {
+            size_t bytes;
+
+            if (offset < firstLength) {
+                bytes = _readFile(oldest, offset, buffer, std::min(capacity, firstLength - offset));
+            } else {
+                bytes = _readFile(1 - oldest, offset - firstLength, buffer, std::min(capacity, totalLength - offset));
+            }
+
+            if (!bytes || offset + bytes == totalLength) {
+                request->onDisconnect(nullptr);
+                _isStreaming = false;
+            }
+
+            return bytes;
+        });
+
+    if (!response) {
+        request->onDisconnect(nullptr);
+        _isStreaming = false;
+        request->send(HTTP_CODE_SERVICE_UNAVAILABLE);
+        return;
+    }
+    
+    response->addHeader("X-Log-Count", String(count));
+    response->addHeader("Cache-Control", "no-store");
+    request->send(response);
+}

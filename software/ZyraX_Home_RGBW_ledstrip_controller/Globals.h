@@ -20,11 +20,6 @@
 
 
 #pragma region Pins
-/* SD - ESP32 S3 pins (Don't change) */
-#define SD_MMC_CLK_PIN                  39
-#define SD_MMC_DATA_PIN                 40  //ATTENTION TODO
-#define SD_MMC_CMD_PIN                  38
-
 /* Ledstrip */
 #define LEDSTRIP_DATA_PIN               MOSI
 #define LEDSTRIP_CLOCK_PIN              SCK
@@ -41,10 +36,10 @@
 #pragma region OTA states
 #define OTA_STATE_IDLE                  0
 #define OTA_STATE_DOWNLOADING_FIRMWARE  1
-#define OTA_STATE_INSTALLING_FIRMWARE   3
-#define OTA_STATE_FAILED                4
-#define OTA_STATE_FINISHED              5
-#define OTA_STATE_WAITING               6
+#define OTA_STATE_INSTALLING_FIRMWARE   2
+#define OTA_STATE_FINISHED              3
+#define OTA_STATE_WAITING               4
+#define OTA_STATE_FAILED                5
 #pragma endregion
 
 #pragma region Endpoints
@@ -53,7 +48,6 @@
 #define MASTER_API_URL_PREFIX           "/api/v1"
 
 /* Getters */
-#define CMD_GET_OTA_STATE               API_URL_PREFIX "/get_ota_state"
 #define CMD_GET_HOSTNAME                API_URL_PREFIX "/get_hostname"
 #define CMD_GET_STATES                  API_URL_PREFIX "/get_states"
 #define CMD_GET_CONFIGURATION           API_URL_PREFIX "/get_configuration"
@@ -66,8 +60,6 @@
 #define CMD_SET_CONFIGURATION           API_URL_PREFIX "/set_configuration"
 
 /* Utility commands */
-#define CMD_REBOOT  	        	    API_URL_PREFIX "/reboot"
-#define CMD_RESET_SD                    API_URL_PREFIX "/reset_sd"
 #define CMD_RESET_NETWORK_CONFIGURATION API_URL_PREFIX "/reset_network_configuration"
 #define CMD_CONFIGURE_MODE              API_URL_PREFIX "/configure_mode"
 #define CMD_REBOOT                      API_URL_PREFIX "/reboot"
@@ -79,24 +71,22 @@
 
 /* Endpoint commands to the master controller */
 #define MASTER_CMD_SET_OTA_STATE        MASTER_API_URL_PREFIX "/device/set_ota_state"
-#define MASTER_CMD_DOWNLOAD_OTA_FILE    MASTER_API_URL_PREFIX "/device/download_firmware_file"
 #define MASTER_CMD_REQUEST_CONNECTION   MASTER_API_URL_PREFIX "/device/connect"
+
+#define MASTER_CMD_DOWNLOAD_OTA_FILE    MASTER_API_URL_PREFIX "/device/ledstrip/download_firmware_file"
 #define MASTER_CMD_SET_SENSOR_STATE     MASTER_API_URL_PREFIX "/device/ledstrip/set_ledstrip_sensor_state"
 #pragma endregion
 
 #pragma region Filesystem
-/* Directories */
-#define SYSTEM_DIRECTORY                "/system"
-#define LOGS_DIRECTORY                  "/system/logs"
-#define OTA_FIRMWARE_DIRECTORY          "/system/ota"
-
-/* Files */
-#define LOGS_FILE                       "logs.log"
+#ifndef MAX_LOG_FILE_SIZE
+#define MAX_LOG_FILE_SIZE               (128U * 1024U)
+#endif
+#define LOG_QUEUE_DEPTH                 16
+#define LOG_LINE_SIZE                   512
 #pragma endregion
 
 #pragma region Defaults
 #define DEFAULT_VERSION                 "v0.0.0"
-#define DEFAULT_UPDATE_VERSION          "0_0_0"
 #define DEFAULT_IP                      "0.0.0.0"
 #define DEFAULT_ID                      255
 #pragma endregion
@@ -108,16 +98,13 @@
 #pragma region Others
 #define MAX_BRIGHTNESS                  180                                     //Maximum configured LED brightness
 
-#define BYTES_IN_KBYTE                  1024
-#define FILE_CHUNK_SIZE                 32*BYTES_IN_KBYTE                       //32kB buffer
-
 #define HTTP_TIMEOUT                    1000
 #define HTTP_RETRIES                    3
 
-#define MAX_NUMBER_OF_LOGS              1000
-
-#define DOWNLOAD_RETRIES                10
-#define SD_MOUNTPOINT                   "/sd"
+#define OTA_MAX_ATTEMPTS                3
+#define OTA_TIMEOUT_MS                  10000
+#define OTA_DOWNLOAD_LIMIT_MS           180000
+#define OTA_BUFFER_SIZE                 4096
 
 /* Drivers */
 #define _WS2801                         0
@@ -270,7 +257,6 @@ struct ModeParameters {
 #pragma endregion
 
 #pragma region Variables
-inline uint16_t _numberOfLogs;
 inline DateTime currentDateTime;
 #pragma endregion
 #endif

@@ -1,11 +1,10 @@
 /******************************************************************************/
 /*
- * File:    MemoryManager.h
+ * File:    MemoryManager.cpp
  * Author:  Luke de Munk
  * Version: 0.9.0
  * 
- * Brief:   MemoryManager class for handling most of the SPIFFS card filesystem
- *          interaction. Main tasks are reading files.
+ * Brief:   SPIFFS initialization and mode settings in NVS.
  * 
  *          More information:
  *          https://github.com/LukedeMunk/zyrax-home-rgbw-led-strip-controller
@@ -25,51 +24,17 @@ MemoryManager::MemoryManager() {
 
 /******************************************************************************/
 /*!
-  @brief    Initializes the micro SPIFFS card reader and mounts it.
-  @returns  bool                True if SPIFFS card is mounted
+  @brief    Mounts the web assets and logs without erasing data on failure.
+  @returns  bool                True when SPIFFS is available
 */
 /******************************************************************************/
 bool MemoryManager::initialize() {
-    _l.logi("Mounting SPI Flash File System", false);
-
-    /* Initialize SPIFFS, (true ==) format if mount failed */
-    if (!SPIFFS.begin(true)) {
-        _l.loge("Failed to mount SPIFFS, please check it or reinstall the firmware");
+    if (!SPIFFS.begin(false)) {
+        _l.loge("SPIFFS unavailable, continuing with serial logging", false);
         return false;
     }
-
-    _sdMounted = false;
     
-    SD_MMC.setPins(SD_MMC_CLK_PIN, SD_MMC_CMD_PIN, SD_MMC_DATA_PIN);
-
-    uint8_t retry = 10;
-
-    /* Try to mount SD card*/
-    while (retry > 0) {
-        if (SD_MMC.begin("/sd", true, false, BOARD_MAX_SDMMC_FREQ, 7)) {
-            _sdMounted = true;
-            break;
-        }
-
-        retry--;
-        vTaskDelay(100);
-        _l.logw("SD not connected, trying again", false);
-    }
-
-    if (!_sdMounted) {
-        _l.logfe("Failed to mount SD card, check SD card", false);
-        return false;
-    }
-  
-    if (SD_MMC.cardType() == CARD_NONE) {
-        _l.logfe("No SD card attached");
-        return false;
-    }
-
-    if (!_checkFileSystemStructure()) {
-        return false;
-    }
-
+    Logger::initialize();
     return true;
 }
 
@@ -376,39 +341,6 @@ void MemoryManager::writeModeParameters(uint8_t mode, ModeParameters parameters)
     _nvMemory.end();
 }
 
-/******************************************************************************/
-/*!
-  @brief    Creates a folder when the folder doesn't yet exist.
-  @param    path                Path of the folder
-  @returns  bool                True if successful
-*/
-/******************************************************************************/
-bool MemoryManager::createFolderIfNotExists(String path) {
-    File root = SD_MMC.open(path);
-
-    if (root.isDirectory()) {
-        return true;
-    }
-
-    if (!SD_MMC.mkdir(path)) {
-        _l.loge("Cannot create [" + path + "]");
-        return false;
-    }
-
-    _l.logi("Created [" + path + "]");
-    return true;
-}
-
-/******************************************************************************/
-/*!
-  @brief    Creates a folder when the folder doesn't yet exist.
-  @param    path                Path of the folder
-  @returns  bool                True if successful
-*/
-/******************************************************************************/
-bool MemoryManager::getSdMounted() {
-    return _sdMounted;
-}
 #pragma endregion
 
 #pragma region Reset functionality
@@ -426,148 +358,6 @@ void MemoryManager::resetNVvariables() {
 }
 #pragma endregion
 
-#pragma region Utilities
-/******************************************************************************/
-/*!
-  @brief    Copies the specified file.
-  @param    filePath            Path of the file to copy
-  @param    copyPath            Path of the new file create
-  @returns  bool                True if successful
-*/
-/******************************************************************************/
-bool MemoryManager::copyFile(String filePath, String copyPath) {
-    if (SD_MMC.exists(copyPath)) {
-        _l.logw("File to copy already exists, removing it", false);
-        SD_MMC.remove(copyPath);
-    }
-
-    File copiedFile = SD_MMC.open(copyPath, FILE_WRITE);
-
-    if (!copiedFile) {
-        _l.loge("File could not be copied");
-        return false;
-    }
-
-    File fileToCopy = SD_MMC.open(filePath, FILE_READ);
-
-    while (fileToCopy.available()) {
-        copiedFile.write(fileToCopy.read());
-    }
-
-    fileToCopy.close();
-    copiedFile.close();
-
-    return true;
-}
-
-/******************************************************************************/
-/*!
-  @brief    Joins multiple paths portions into one seperated by a '/'.
-  @param    path1               First portion of the path
-  @param    path2               Second portion of the path
-  @param    path3               Optional third portion of the path
-  @returns  String              Concatenated path
-*/
-/******************************************************************************/
-String MemoryManager::joinPaths(String path1, String path2, String path3) {
-    if (path3 == "") {
-        return path1 + "/" + path2;
-    } else {
-        return path1 + "/" + path2 + "/" + path3;
-    }
-}
-
-/******************************************************************************/
-/*!
-  @brief    Checks whether all required directories and files are present.
-  @returns  bool                True if file system structure is OK
-*/
-/******************************************************************************/
-bool MemoryManager::_checkFileSystemStructure() {
-    /* Just check the 'deepest' folders */
-    if (!_checkDirectory(SYSTEM_DIRECTORY)) {
-        return false;
-    }
-
-    if (!_checkDirectory(LOGS_DIRECTORY)) {
-        return false;
-    }
-
-    if (!_checkDirectory(OTA_FIRMWARE_DIRECTORY)) {
-        return false;
-    }
-
-    /* Check files */
-    if (!_checkFile(joinPaths(LOGS_DIRECTORY, LOGS_FILE))) {
-        return false;
-    }
-
-    return true;
-}
-
-/******************************************************************************/
-/*!
-  @brief    Checks whether the specified directory is present. If not present,
-            creates the directory.
-  @param    directory           Directory to check
-  @returns  bool                True if directory is OK
-*/
-/******************************************************************************/
-bool MemoryManager::_checkDirectory(String directory) {
-    File root;
-
-    root = SD_MMC.open(directory);
-    if (!root.isDirectory()) {
-        _l.logw("Directory [" + directory + "] not found, creating it");
-
-        if (!SD_MMC.mkdir(directory)) {
-            _l.logfe("Directory [" + directory + "] could not be created");
-            return false;
-        }
-    }
-
-    return true;
-}
-
-/******************************************************************************/
-/*!
-  @brief    Checks whether the specified file is present. If not present,
-            creates the file.
-  @param    filePath            File to check
-  @param    defaultFilePath     When the file is not present and this is
-                                specified, the file will be copied from this
-                                location. Else creats an empty file
-  @returns  bool                True if file is OK
-*/
-/******************************************************************************/
-bool MemoryManager::_checkFile(String filePath, String defaultFilePath) {
-    if (SD_MMC.exists(filePath)) {
-        return true;
-    }
-
-    if (defaultFilePath != "") {
-        _l.logw("File [" + filePath + "] not found, restoring default file");
-        if (!copyFile(defaultFilePath, filePath)) {
-            _l.logfe("File [" + filePath + "] could not be restored");
-            return false;
-        }
-
-        return true;
-    }
-
-    /* If no default file path is included, just create an empty file */
-    _l.logw("File [" + filePath + "] not found, creating it");
-    File file = SD_MMC.open(filePath, FILE_WRITE);
-
-    if (!file) {
-        _l.logfe("File [" + filePath + "] could not be created");
-        return false;
-    }
-
-    file.close();
-    return true;
-}
-#pragma endregion
 
 /******************************************************************************/
 /*!

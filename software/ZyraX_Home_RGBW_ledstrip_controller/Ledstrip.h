@@ -24,7 +24,7 @@
 #include "FastLED.h"                                                            //For sending colors to LED strip over SPI
 #include "math.h"
 #include "stdlib.h"                                                             //For the NULL keyword
-#include "MemoryManager.h"                                                      //For managing files on the SD card
+#include "MemoryManager.h"                                                      //For managing persistent settings
 #include "ArduinoJson.h"                                                        //For JSON functionality
 #include "FastLED_RGBW.h"                                                       //For RGBW LED support
 #include "Preferences.h"                                                        //For non-volatile memory functionality
