@@ -22,5 +22,6 @@ const TEXT_SAVE_AND_RESTART = "Save and restart";
 const TEXT_POWER_ON_RECEIVED = "On command received.";
 const TEXT_POWER_OFF_RECEIVED = "Off command received.";
 const TEXT_POWER_FAILED = "Power command failed. Try again.";
+const TEXT_CONTROLLER_UNREACHABLE = "Could not reach the controller.";
 const TEXT_NETWORK_SAVED = "Network configuration accepted. The controller is restarting.";
 const TEXT_NETWORK_SAVE_FAILED = "Could not save network configuration. Check your connection and try again.";

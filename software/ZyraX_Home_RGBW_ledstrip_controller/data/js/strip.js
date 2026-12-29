@@ -32,10 +32,10 @@ powerControlsElem.addEventListener("click", async event => {
     buttons.forEach(item => item.disabled = true);
 
     try {
-        await postCommand("set_power", new URLSearchParams({power: button.value}));
+        await postCommand("set_power", {power: button.value});
         powerStatusElem.textContent = button.value === "1" ? TEXT_POWER_ON_RECEIVED : TEXT_POWER_OFF_RECEIVED;
-    } catch {
-        powerStatusElem.textContent = TEXT_POWER_FAILED;
+    } catch (error) {
+        powerStatusElem.textContent = TEXT_POWER_FAILED + " " + error.message;
     } finally {
         buttons.forEach(item => item.disabled = false);
     }
@@ -48,15 +48,38 @@ networkFormElem.addEventListener("submit", async event => {
     submit.disabled = true;
 
     try {
-        await postCommand("configure_network", new URLSearchParams(new FormData(networkFormElem)));
+        const fields = networkFormElem.elements;
+        await postCommand("configure_network", {
+            ssid: fields.namedItem("ssid").value,
+            password: fields.namedItem("password").value,
+            hostname: fields.namedItem("hostname").value
+        });
         status.textContent = TEXT_NETWORK_SAVED;
-    } catch {
-        status.textContent = TEXT_NETWORK_SAVE_FAILED;
+    } catch (error) {
+        status.textContent = TEXT_NETWORK_SAVE_FAILED + " " + error.message;
         submit.disabled = false;
     }
 });
 
-async function postCommand(command, body) {
-    const response = await fetch("/api/v1/" + command, {method: "POST", body});
-    if (!response.ok) throw new Error("Request failed");
+function postCommand(command, fields) {
+    const body = Object.keys(fields).map(name =>
+        encodeURIComponent(name) + "=" + encodeURIComponent(fields[name])
+    ).join("&");
+
+    return new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open("POST", "/api/v1/" + command);
+        request.setRequestHeader("Content-Type", "application/x-www-form-urlencoded");
+        request.responseType = "json";
+        request.onload = () => {
+            if (request.status >= 200 && request.status < 300) {
+                resolve();
+                return;
+            }
+            const detail = request.response && request.response.resultMessage;
+            reject(new Error("HTTP " + request.status + (detail ? " (" + detail + ")" : "")));
+        };
+        request.onerror = () => reject(new Error(TEXT_CONTROLLER_UNREACHABLE));
+        request.send(body);
+    });
 }
